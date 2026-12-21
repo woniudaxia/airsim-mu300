@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"airsim.local/mu300/internal/audio"
+	"airsim.local/mu300/internal/device"
 	"airsim.local/mu300/internal/gateway"
 	"airsim.local/mu300/internal/pairing"
 	"github.com/grandcat/zeroconf"
@@ -208,8 +209,8 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
-	gwAd, e := zeroconf.Register("AirSIM-MU300-"+id[len(id)-8:], "_airsim-vowlan._tcp", "local.", settings.ControlPort,
-		[]string{"v=1", "agent_id=" + id, "agent_kind=mu300", "device_name=AirSIM MU300", "manufacturer=ZTE", "model=MU300", "host=" + lan, "control_port=" + portText(settings.ControlPort), "pcm_port=" + portText(settings.PCMPort), "caps=control,pcm"}, []net.Interface{*lanInterface})
+	gwAd, e := zeroconf.Register("AirSIM-"+device.Display()+"-"+id[len(id)-8:], "_airsim-vowlan._tcp", "local.", settings.ControlPort,
+		[]string{"v=1", "agent_id=" + id, "agent_kind=mu300", "device_name=AirSIM " + device.Display(), "manufacturer=ZTE", "model=" + device.Short(), "host=" + lan, "control_port=" + portText(settings.ControlPort), "pcm_port=" + portText(settings.PCMPort), "caps=control,pcm"}, []net.Interface{*lanInterface})
 	if e != nil {
 		log.Print("Bonjour unavailable; manual IP pairing remains available")
 	} else {
@@ -298,7 +299,7 @@ func main() {
 		}(endpoint.pcm)
 	}
 	go d.notificationLoop(ctx, *data)
-	log.Printf("MU300 plugin ready; pairing port %d", settings.PairPort)
+	log.Printf(device.Display() + " plugin ready; pairing port %d", settings.PairPort)
 	<-ctx.Done()
 	d.closePair("")
 	for _, s := range servers {
@@ -371,7 +372,7 @@ func (d *daemon) status(w http.ResponseWriter, r *http.Request) {
 	bonjour := d.advertisement != nil
 	d.adMu.Unlock()
 	calls := d.callsSnapshot(r.Context())
-	write(w, 200, map[string]any{"product": "AirSIM for MU300", "version": version, "running": true, "lan_ip": d.lan, "tunnel_ip": d.tunnel, "pairing_port": d.settings.PairPort, "control_port": d.settings.ControlPort, "pcm_port": d.settings.PCMPort, "mode": d.settings.Mode, "bonjour_pairing": session != nil && bonjour, "agent_id": d.deviceID, "pairing": session, "paired_this_boot": paired, "audio": d.bridge.Status(), "gateway": d.gateway.Diagnostics(), "devices": dev, "audio_available": e == nil, "agent": d.agentHealth(), "sim": d.agentGet("/api/status"), "relay": d.agentGet("/api/push/status"), "call_active": !calls.Available || len(calls.Calls) > 0, "calls": calls})
+	write(w, 200, map[string]any{"product": "AirSIM for " + device.Display(), "version": version, "running": true, "lan_ip": d.lan, "tunnel_ip": d.tunnel, "pairing_port": d.settings.PairPort, "control_port": d.settings.ControlPort, "pcm_port": d.settings.PCMPort, "mode": d.settings.Mode, "bonjour_pairing": session != nil && bonjour, "agent_id": d.deviceID, "pairing": session, "paired_this_boot": paired, "audio": d.bridge.Status(), "gateway": d.gateway.Diagnostics(), "devices": dev, "audio_available": e == nil, "agent": d.agentHealth(), "sim": d.agentGet("/api/status"), "relay": d.agentGet("/api/push/status"), "call_active": !calls.Available || len(calls.Calls) > 0, "calls": calls})
 }
 
 func (d *daemon) callActive() bool {
@@ -454,7 +455,7 @@ func (d *daemon) startPair(w http.ResponseWriter, r *http.Request) {
 	d.adMu.Lock()
 	var ad *zeroconf.Server
 	if i, err := net.InterfaceByName(d.ifname); err == nil {
-		ad, _ = zeroconf.RegisterProxy("AirSIM-MU300-"+s.ID[:8], "_airsim-pair._tcp", "local.", d.settings.PairPort, "airsim-"+s.ID[:8], []string{d.lan}, []string{"v=1", "session=" + s.ID, "key=" + s.Public, fmt.Sprintf("expires=%d", s.Expires)}, []net.Interface{*i})
+		ad, _ = zeroconf.RegisterProxy("AirSIM-"+device.Display()+"-"+s.ID[:8], "_airsim-pair._tcp", "local.", d.settings.PairPort, "airsim-"+s.ID[:8], []string{d.lan}, []string{"v=1", "session=" + s.ID, "key=" + s.Public, fmt.Sprintf("expires=%d", s.Expires)}, []net.Interface{*i})
 		if ad != nil {
 			ad.TTL(30)
 		}
@@ -637,7 +638,7 @@ func prepareRegistration(reg map[string]any, deviceID string) {
 	delete(reg, "notification_forwarding")
 	reg["android_agent_id"] = deviceID
 	reg["android_agent_kind"] = "mu300"
-	reg["android_device_name"] = "AirSIM MU300"
+	reg["android_device_name"] = "AirSIM " + device.Display()
 	reg["android_manufacturer"] = "ZTE"
-	reg["android_model"] = "MU300"
+	reg["android_model"] = device.Short()
 }
