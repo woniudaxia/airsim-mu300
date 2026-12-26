@@ -50,7 +50,11 @@ struct work_struct { int scheduled; };
 struct device_attribute { int unused; };
 struct power_supply { void *data; };
 struct client { int addr; };
+#define DCP_TYPE 2
+static struct usb_phy { int chg_type; } phy;
 struct bq2560x_charger_info {
+	struct usb_phy *usb_phy;
+	bool u30_dcp;
 	int init_finished, suspended, otg_enable, hw_mode, limit, power_lock, u30_lost;
 	struct client *client;
 	const char *name;
@@ -240,9 +244,65 @@ static void test_policy(void)
 }
 #define DENY(change) do { reset(); change; assert(store("1") < 0 && !writes && !calls); state("off\n"); } while (0)
 #define DROP(change) do { reset(); assert(store("1") == 1); change; tick(); state("off\n"); assert(reg[0] == 0x49 && reg[2] == 0xa2); } while (0)
+static void test_dcp(void)
+{
+	char buf[64];
+
+	reset_upm();
+	i.usb_phy = &phy;
+	i.limit = 2000;
+	p.pd_capable = p.explicit_contract = p.current_limit = 0;
+	p.state = 0;
+	reg[0] = 9;
+	assert(policy("1 45 42 30") > 0);
+	assert(store("auto_dcp") < 0 && !writes);
+	phy.chg_type = DCP_TYPE;
+	assert(store("auto_dcp") < 0 && !writes);
+	p.state = SNK_READY;
+	u30_auto_show(&dev, NULL, buf);
+	assert(!strcmp(buf, "dcp_ready\n"));
+	assert(store("1") < 0 && store("auto") < 0 && !writes);
+	i.limit = 1500;
+	assert(store("auto_dcp") < 0 && !writes);
+	i.limit = 2000;
+	i.u30_input_voted = true;
+	assert(store("auto_dcp") < 0 && !writes);
+	i.u30_input_voted = false;
+	p.vbus_source = 1;
+	assert(store("auto_dcp") < 0 && !writes);
+	p.vbus_source = 0;
+	assert(store("auto_dcp") == 8);
+	tick(); state("dcp\n");
+	assert(reg[0] == 19 && writes == 1 && !calls);
+	i.u30_lost = 1;
+	tick(); state("off\n");
+	assert(reg[0] == 9);
+	reg[0] = 4;
+	assert(store("auto_dcp") == 8);
+	props[2] = 450;
+	tick(); state("off\n");
+	assert(reg[0] == 4);
+	props[2] = 420;
+	assert(store("auto_dcp") == 8);
+	reg[0] = 2;
+	i.u30_input_restore = 0;
+	u30_yield(&i); tick(); state("off\n");
+	assert(reg[0] == 2 && !calls);
+	reg[0] = 9;
+	assert(store("auto_dcp") == 8);
+	phy.chg_type = 0;
+	tick(); state("off\n");
+	assert(reg[0] == 9);
+	phy.chg_type = DCP_TYPE;
+	assert(store("auto_dcp") == 8);
+	assert(store("0") == 1 && reg[0] == 9);
+	assert(store("auto_dcp") < 0);
+}
+
 int main(void)
 {
 	test_upm();
+	test_dcp();
 	test_policy();
 	reset();
 	state("off\n");

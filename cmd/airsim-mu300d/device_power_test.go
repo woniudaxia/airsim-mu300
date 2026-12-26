@@ -310,3 +310,29 @@ func TestRestorePolicyAndPersistenceFailure(t *testing.T) {
 		t.Fatal("failed persistence re-enabled charging", err)
 	}
 }
+
+func TestDCPAutoCommand(t *testing.T) {
+	a := powerAdmin(t)
+	powerAutoFixture(t, a)
+	putAdmin(t, a, "/etc/mu300-device", "u30air")
+	putAdmin(t, a, powerPD+"online", "0")
+	if a.autoEligible() {
+		t.Fatal("missing contract")
+	}
+	putAdmin(t, a, powerAutoNode, "dcp_ready")
+	if a.autoCommand() != "auto_dcp\n" {
+		t.Fatal("missing DCP request")
+	}
+	putAdmin(t, a, powerAutoNode, "dcp_cooling")
+	if a.autoEligible() {
+		t.Fatal("premature DCP restart")
+	}
+	putAdmin(t, a, powerFG+"temp", "420")
+	if a.autoCommand() != "auto_dcp\n" {
+		t.Fatal("DCP resume")
+	}
+	putAdmin(t, a, powerNode, "dcp")
+	if a.powerState() != "dcp" || a.autoEligible() {
+		t.Fatal("active DCP")
+	}
+}

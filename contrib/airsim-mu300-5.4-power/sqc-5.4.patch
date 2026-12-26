@@ -16,7 +16,7 @@
 +	struct delayed_work u30_work;
 +	atomic_t u30_lost, u30_paused;
 +	unsigned long u30_deadline;
-+	bool u30_board, u30_pd, u30_active, u30_restore;
++	bool u30_board, u30_dcp, u30_pd, u30_active, u30_restore;
 +	bool u30_restore_failed, u30_fcc_voted, u30_input_voted;
 +	u8 u30_input_restore, u30_vindpm_restore;
 +	bool u30_vindpm_changed, u30_cooling, u30_auto_mode;

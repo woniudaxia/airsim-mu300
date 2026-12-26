@@ -44,24 +44,37 @@ func (a *deviceAdmin) restorePowerPolicy() bool {
 }
 
 func (a *deviceAdmin) autoEligible() bool {
+	return a.autoCommand() != ""
+}
+
+func (a *deviceAdmin) autoCommand() string {
 	v, ok := a.savedPolicy()
 	current, valid := parsePowerPolicy(a.text(powerPolicyNode))
 	if !ok || !valid || v[0] != 1 || current != v || !a.policyDriver() {
-		return false
+		return ""
 	}
 	s := a.powerStatus()
-	if s["supported"] != true || s["state"] != "off" || s["fixed_online"] != true || s["contract_ua"] != int64(3000000) {
-		return false
+	if s["supported"] != true || s["state"] != "off" {
+		return ""
 	}
 	temp, known := s["temp_decic"].(int64)
 	if !known || temp < 150 || temp >= int64(v[1])*10 {
-		return false
+		return ""
 	}
-	return s["auto_state"] == "ready" || (s["auto_state"] == "cooling" && temp <= int64(v[2])*10)
+	resumed := temp <= int64(v[2])*10
+	state := s["auto_state"]
+	if state == "dcp_ready" || (state == "dcp_cooling" && resumed) {
+		return "auto_dcp\n"
+	}
+	if s["fixed_online"] == true && s["contract_ua"] == int64(3000000) &&
+		(state == "ready" || (state == "cooling" && resumed)) {
+		return "auto\n"
+	}
+	return ""
 }
 
 // The driver does its own 250 ms monitoring. This process can only request a
-// fresh start on a confirmed fixed contract. Never retry an uncertain write
+// fresh start on a fixed contract or driver-reported DCP candidate. Never retry an uncertain write
 // in the same tick. No AT reads while disconnected, paused or already active.
 func (a *deviceAdmin) monitorPower(ctx context.Context) {
 	if kernelConfigDigest(a.path("/proc/config.gz")) != verifiedAudioConfig {

@@ -4,6 +4,7 @@
 #define U30_PD_NAME "sprd-tcpm-source-psy-sc27xx-pd"
 #define U30_PDO SPRD_PDO_FIXED(5000, 3000, 0)
 #define U30_IIN ((3000 - BQ2560X_REG00_IINLIM_BASE) / BQ2560X_REG00_IINLIM_LSB)
+#define U30_DCP_IIN ((2000 - BQ2560X_REG00_IINLIM_BASE) / BQ2560X_REG00_IINLIM_LSB)
 #define U30_BOOT_IIN ((1000 - BQ2560X_REG00_IINLIM_BASE) / BQ2560X_REG00_IINLIM_LSB)
 #define U30_USB_IIN ((500 - BQ2560X_REG00_IINLIM_BASE) / BQ2560X_REG00_IINLIM_LSB)
 #define U30_BOOT_FCC (2040 / BQ2560X_REG02_ICHG_LSB)
@@ -101,9 +102,18 @@ static int u30_checked_write(struct bq2560x_charger_info *info,
 	return 0;
 }
 
-/* Only raise untouched vendor boot settings after an explicit contract.
+/* The PHY notifier supplies a ceiling in mA, not a negotiated contract.
+ * Check it again under the TCPM lock before touching the input limit. */
+static bool u30_dcp_candidate(struct bq2560x_charger_info *info)
+{
+	return !strcmp(info->name, "upm6910h") && info->usb_phy &&
+		READ_ONCE(info->usb_phy->chg_type) == DCP_TYPE &&
+		READ_ONCE(info->limit) >= 2000;
+}
+
+/* Only raise untouched vendor boot settings after source classification.
  * Once SQC votes a lower limit we never reinterpret it as a boot default. */
-static int u30_charge(struct bq2560x_charger_info *info, bool check_only)
+static int u30_charge(struct bq2560x_charger_info *info, bool check_only, bool dcp)
 {
 	u8 input, control, fcc, status, fault, dpm;
 
@@ -126,8 +136,7 @@ static int u30_charge(struct bq2560x_charger_info *info, bool check_only)
 		return -EPERM;
 
 	/* The vendor probe identifies UPM by PN, sub-ID and register A7.
-	 * Accept only the observed USB profile with an existing fixed PD
-	 * contract. Never negotiate up from a weak supply on this chip. */
+	 * Both paths require the observed UPM register profile. */
 	if (!strcmp(info->name, "upm6910h")) {
 		u8 id, cv;
 
@@ -136,8 +145,25 @@ static int u30_charge(struct bq2560x_charger_info *info, bool check_only)
 		    bq2560x_read(info, BQ2560X_REG_04, &cv) ||
 		    (cv & BQ2560X_REG04_VREG_MASK) != 0x70 ||
 		    status != 0x34 || control != 0x9a ||
-		    (!info->u30_active && (input != U30_USB_IIN || fcc != 0xa2)))
+		    (!info->u30_active && !dcp && (input != U30_USB_IIN || fcc != 0xa2)))
 			return -EPERM;
+		if (dcp) {
+			/* No FCC or VINDPM changes on a non-PD source. */
+			if (fcc != 0xa2 || !u30_dcp_candidate(info) ||
+			    atomic_read(&info->u30_lost))
+				return -EPERM;
+			if (info->u30_active)
+				return input == U30_DCP_IIN ? 0 : -ECANCELED;
+			if (input != U30_USB_IIN && input != U30_BOOT_IIN)
+				return -EPERM;
+			info->u30_input_restore = input;
+			info->u30_dcp = true;
+			if (u30_checked_write(info, BQ2560X_REG_00,
+					      BQ2560X_REG00_IINLIM_MASK, U30_DCP_IIN))
+				return -EIO;
+			info->u30_active = true;
+			return 0;
+		}
 	} else if ((input & BQ2560X_REG00_IINLIM_MASK) < U30_IIN &&
 		   ((input & BQ2560X_REG00_IINLIM_MASK) != U30_BOOT_IIN ||
 		    info->u30_input_voted)) {
@@ -201,7 +227,7 @@ static bool u30_sink(struct sprd_tcpm_port *p)
 
 /* Source_Capabilities alone cannot authorize a current change. Only
  * PS_RDY updates current_limit. One request at most per manual start. */
-static int u30_step(struct bq2560x_charger_info *info)
+static int u30_step(struct bq2560x_charger_info *info, bool dcp)
 {
 	struct power_supply *psy;
 	struct sprd_tcpm_port *p;
@@ -219,6 +245,15 @@ static int u30_step(struct bq2560x_charger_info *info)
 		goto put;
 
 	mutex_lock(&p->lock);
+	if (dcp) {
+		if (u30_dcp_candidate(info) && p->state == SNK_READY &&
+		    p->attached && p->vbus_present && p->vbus_charge &&
+		    !p->vbus_source &&
+		    p->pwr_role == TYPEC_SINK && !p->power_role_swap &&
+		    !p->pd_capable && !p->explicit_contract && !p->pps_data.active)
+			ret = u30_charge(info, false, true);
+		goto unlock;
+	}
 	if (!u30_sink(p) || atomic_read(&info->u30_lost) ||
 	    (!strcmp(info->name, "upm6910h") &&
 	     p->usb_type != POWER_SUPPLY_USB_TYPE_PD &&
@@ -229,14 +264,14 @@ static int u30_step(struct bq2560x_charger_info *info)
 		goto unlock;
 	if (p->state == SNK_READY && p->current_limit == 3000 &&
 	    p->nr_snk_pdo && u30_fixed(p->snk_pdo[0], 3000)) {
-		ret = u30_charge(info, false);
+		ret = u30_charge(info, false, false);
 	} else if (!info->u30_active && !info->u30_pd &&
 		   p->state == SNK_READY && p->current_limit == 2000 &&
 		   p->nr_snk_pdo == 1 &&
 		   p->snk_pdo[0] == SPRD_PDO_FIXED(5000, 2000, 0) &&
 		   p->operating_snk_mw == 10000) {
 		/* Only upgrade the driver's fixed 2 A fallback. */
-		if (!u30_charge(info, true))
+		if (!u30_charge(info, true, false))
 			request = true;
 	} else if (!info->u30_active && info->u30_pd) {
 		ret = 0;
@@ -276,16 +311,19 @@ static int u30_stop_locked(struct bq2560x_charger_info *info)
 	}
 	/* Attempt both reductions even if one I2C transaction failed. */
 	if (info->u30_input_restore) {
-		u8 input;
+		u8 input, owned = info->u30_dcp ? U30_DCP_IIN : U30_IIN;
 
 		if (bq2560x_read(info, BQ2560X_REG_00, &input) ||
-		    ((input & BQ2560X_REG00_IINLIM_MASK) == U30_IIN &&
+		    ((input & BQ2560X_REG00_IINLIM_MASK) == owned &&
 		     u30_checked_write(info, BQ2560X_REG_00,
 				       BQ2560X_REG00_IINLIM_MASK, info->u30_input_restore)))
 			ret = -EIO;
 		else
 			info->u30_input_restore = 0;
 	}
+	/* A native input vote can clear the saved limit before yield. */
+	if (!info->u30_input_restore)
+		info->u30_dcp = false;
 	if (info->u30_vindpm_changed) {
 		u8 vd;
 
@@ -356,7 +394,7 @@ static void u30_monitor(struct work_struct *work)
 		return;
 	}
 	if ((info->u30_active || info->u30_pd) && !info->u30_restore_failed &&
-	    u30_step(info))
+	    u30_step(info, info->u30_dcp))
 		info->u30_restore_failed = true;
 	if (info->u30_restore_failed)
 		info->u30_restore_failed = !!u30_stop_locked(info);
@@ -372,6 +410,7 @@ static ssize_t u30_show(struct device *dev, struct device_attribute *attr, char 
 
 	mutex_lock(&info->power_lock);
 	state = info->u30_restore_failed ? "rollback_pending" :
+		info->u30_dcp ? "dcp" :
 		info->u30_active ? "active" : info->u30_pd ? "negotiating" : "off";
 	mutex_unlock(&info->power_lock);
 	return scnprintf(buf, PAGE_SIZE, "%s\n", state);
@@ -388,16 +427,17 @@ static ssize_t u30_store(struct device *dev, struct device_attribute *attr,
 		atomic_set(&info->u30_paused, 1);
 		ret = u30_stop_locked(info);
 		info->u30_restore_failed = !!ret;
-	} else if (!sysfs_streq(buf, "1") && !sysfs_streq(buf, "auto")) {
+	} else if (!sysfs_streq(buf, "1") && !sysfs_streq(buf, "auto") &&
+		   !sysfs_streq(buf, "auto_dcp")) {
 		ret = -EINVAL;
 	} else if (!info->init_finished || info->suspended || info->u30_active ||
 		   info->u30_pd || info->u30_restore_failed) {
 		ret = -EBUSY;
-	} else if (sysfs_streq(buf, "auto") && !u30_auto_ready(info)) {
+	} else if (!sysfs_streq(buf, "1") && !u30_auto_ready(info)) {
 		ret = -EPERM;
 	} else {
 		atomic_set(&info->u30_lost, 0);
-		ret = u30_step(info);
+		ret = u30_step(info, sysfs_streq(buf, "auto_dcp"));
 		if (ret)
 			info->u30_restore_failed = !!u30_stop_locked(info);
 		else
@@ -472,6 +512,7 @@ static ssize_t u30_auto_show(struct device *dev,
 	state = !info->u30_auto_mode ? "disabled" :
 		atomic_read(&info->u30_paused) ? "paused" :
 		!u30_auto_ready(info) ? "waiting" :
+		u30_dcp_candidate(info) ? (info->u30_cooling ? "dcp_cooling" : "dcp_ready") :
 		info->u30_cooling ? "cooling" : "ready";
 	mutex_unlock(&info->power_lock);
 	return scnprintf(buf, PAGE_SIZE, "%s\n", state);

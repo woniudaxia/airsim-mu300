@@ -22,7 +22,7 @@ const (
 
 func (a *deviceAdmin) powerState() string {
 	switch state := a.text(powerNode); state {
-	case "off", "negotiating", "active", "rollback_pending":
+	case "off", "negotiating", "active", "dcp", "rollback_pending":
 		return state
 	}
 	return ""
@@ -115,7 +115,7 @@ func (a *deviceAdmin) policyDriver() bool {
 		return false
 	}
 	switch a.text(powerAutoNode) {
-	case "disabled", "paused", "waiting", "ready", "cooling":
+	case "disabled", "paused", "waiting", "ready", "cooling", "dcp_ready", "dcp_cooling":
 		return true
 	}
 	return false
@@ -271,10 +271,11 @@ func (a *deviceAdmin) startPower(parent context.Context, automatic bool) error {
 			return err
 		}
 		defer lock.Close()
-		if !a.autoEligible() || parent.Err() != nil {
+		command := a.autoCommand()
+		if command == "" || parent.Err() != nil {
 			return errors.New("自动快充条件已变化")
 		}
-		return a.powerCommand("auto\n")
+		return a.powerCommand(command)
 	}
 	return a.writePowerNode(true)
 }

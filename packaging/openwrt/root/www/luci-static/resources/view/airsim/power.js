@@ -14,7 +14,7 @@ function measurement(value,scale,digits,unit){
 return baseclass.extend({
  render:function(){
   var service=null,data={reason:'正在读取充电状态…'},policy=null,led=null,busy=false,policyBusy=false,ledBusy=false,reading=false,disposed=false,revision=0;
-  var labels={off:'已暂停或关闭',negotiating:'正在协商，尚未升流',active:'已生效 · 上限 3 A',rollback_pending:'正在回退，降流尚未确认'};
+  var labels={dcp:'DCP 已生效 · 输入上限 2 A',off:'已暂停或关闭',negotiating:'正在协商，尚未升流',active:'已生效 · 上限 3 A',rollback_pending:'正在回退，降流尚未确认'};
   var toggle=E('input',{type:'checkbox',change:change});
   var hint=E('p',{'class':'as-caption'});
   var notice=E('p',{'class':'as-caption','role':'status','aria-live':'polite'});
@@ -78,9 +78,10 @@ return baseclass.extend({
     data.state==='rollback_pending'?'若回退持续，请断开充电电源。':
     data.state==='off'&&!canStart?'当前通话或音频占用中；请等待空闲后再手动启用。':
     data.state==='off'&&data.auto_state==='paused'?'本次连接已手动关闭，自动策略需重新插线才会恢复。':
-    data.state==='off'&&data.auto_state==='cooling'?'等待降至恢复温度后复查。':
-    data.state==='off'&&policy&&policy.auto===1?'已开启自动复查，需固定 5 V / 3 A 合同且通话、媒体和短信均空闲。':
+    data.state==='off'&&(data.auto_state==='cooling'||data.auto_state==='dcp_cooling')?'等待降至恢复温度后复查。':
+    data.state==='off'&&policy&&policy.auto===1?'已开启自动复查，需符合条件的 PD 或 DCP 电源，且通话、媒体和短信均空闲。':
     data.state==='off'?'当前未升流。手动开关仅对本次连接有效。':
+    data.state==='dcp'?'DCP 输入限流已生效。实际输入电流取决于电源与负载。':
     data.state==='negotiating'?'正在协商固定 5 V / 3 A，通常会自动完成。':
     '固定 5 V / 3 A，输入上限 15 W；电池功率已扣除设备负载。';
   }
@@ -94,7 +95,8 @@ return baseclass.extend({
     var previous=data.state;
     data=result;
     if(manual)notice.textContent='';
-    if(previous==='off'&&data.state==='active')
+    if(data.state==='dcp'||previous==='dcp')notice.textContent='';
+    else if(previous==='off'&&data.state==='active')
      notice.textContent='快充已生效。';
     else if((previous==='negotiating'||previous==='active')&&data.state==='off')
      notice.textContent='驱动已暂停 3A 快充。';
@@ -155,7 +157,7 @@ return baseclass.extend({
       values.retry_s<10||values.retry_s>600){
     policyNotice.textContent='请输入有效范围，且恢复温度必须低于暂停温度。';return;
    }
-   if(values.auto===1&&policy.auto!==1&&!window.confirm('开启后，设备会在重启、重新接电及保护恢复后自动检查并尝试快充。请确认电源和线缆支持固定 5 V / 3 A。'))return;
+   if(values.auto===1&&policy.auto!==1&&!window.confirm('开启后，设备会在重启、重新接电及保护恢复后自动检查并尝试快充。请确认电源和线缆支持 PD 5 V / 3 A 或专用充电口 DCP 5 V / 2 A。'))return;
    policyBusy=true;paint();policyNotice.textContent='正在保存…';
    try{
     var result=await device.write('power_policy_set',values);
@@ -214,8 +216,8 @@ return baseclass.extend({
   ledBrightness.addEventListener('change',function(){return setLED('battery_brightness',String(ledBrightness.value));});
   ledThermal.addEventListener('change',function(){return setLED('thermal',ledThermal.value);});
   var card=ui.card('充电与供电',[
-   appearance.switchField('3A 快充（当前连接）',toggle),
-   E('p',{'class':'as-caption'},'固定 5 V / 3 A，端口上限 15 W。电池功率由实测电压和电流计算。'),
+   appearance.switchField('快充（当前连接）',toggle),
+   E('p',{'class':'as-caption'},'手动开启仅申请 PD 5 V / 3 A。新版驱动自动模式另支持 DCP 最高 2 A。电池功率由实测电压和电流计算。'),
    details,hint,E('div',{'class':'as-buttons'},[reload]),notice,
    E('hr',{}),
    E('p',{'class':'as-caption'},'自动快充默认关闭。关闭自动策略并保存会同时退出本次快充。'),

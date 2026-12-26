@@ -118,7 +118,7 @@ async function powerHarness(state='off',running=false,extra={}){
  h.states.power_3a={ok:true,supported:true,state,fixed_online:true,contract_uv:5000000,contract_ua:3000000,battery_ua:873000,temp_decic:253};
  Object.assign(h.states,extra);
  const root=page.render(await page.load(),true,h.load('view.airsim.power'));await tick();
- const toggle=h.walk(root).find(n=>n.attrs['aria-label']==='3A 快充（当前连接）');
+ const toggle=h.walk(root).find(n=>n.attrs['aria-label']==='快充（当前连接）');
  const change=async value=>{toggle.checked=value;await toggle.attrs.change();};
  const poll=async()=>{for(const f of h.polls)await f();};
  const writes=()=>h.requests.filter(r=>r.method==='device_write').map(r=>JSON.parse(r.args[0]));
@@ -136,6 +136,13 @@ test('homepage stacks charging under start, shares service status and removes bo
  h.root.airsimDispose();assert.equal(h.polls.length,0);
  const settings=h.load('view.airsim.settings');
  assert.doesNotMatch(settings.render(await settings.load()).textContent,/充电与供电/);
+});
+test('DCP readback shows the input ceiling and permits withdrawal',async()=>{
+ const h=await powerHarness('dcp');
+ assert.match(h.root.textContent,/DCP 已生效 · 输入上限 2 A/);
+ assert.equal(h.toggle.checked,true);
+ await h.change(false);
+ assert.equal(h.writes()[0].mode,'off');
 });
 test('3A homepage distinguishes actual battery current from port limits; requires confirmation and readback',async()=>{
  const h=await powerHarness();
